@@ -1,0 +1,230 @@
+import { useEffect, useState, useCallback, useRef } from 'react'
+import { Flex, Typography, Button, Table, Tag, Space, Modal } from 'asterui'
+import type { ColumnType } from 'asterui'
+
+const { Title } = Typography
+
+declare global {
+  interface Window {
+    caldera: {
+      colimaList: () => Promise<any[]>
+      colimaStart: (profile?: string) => Promise<string>
+      colimaStop: (profile?: string) => Promise<string>
+      colimaDelete: (profile: string) => Promise<string>
+      colimaStatus: (profile?: string) => Promise<any>
+      dockerPs: () => Promise<any[] | null>
+      dockerImages: () => Promise<any[] | null>
+      dockerStart: (id: string) => Promise<string>
+      dockerStop: (id: string) => Promise<string>
+      dockerRm: (id: string) => Promise<string>
+      dockerRmi: (id: string) => Promise<string>
+      dockerLogs: (id: string, tail?: number) => Promise<string>
+    }
+  }
+}
+
+const POLL_INTERVAL = 5000
+const FAST_POLL_INTERVAL = 250
+
+function StatusTag({ status }: { status: string }) {
+  const s = status.toLowerCase()
+  const color = s.includes('running') || s.includes('up')
+    ? 'success'
+    : s.includes('exited') || s.includes('stopped')
+      ? 'error'
+      : 'warning'
+  return <Tag color={color} size="sm">{status}</Tag>
+}
+
+export default function App() {
+  const [vms, setVms] = useState<any[]>([])
+  const [containers, setContainers] = useState<any[]>([])
+  const [images, setImages] = useState<any[]>([])
+  const [vmPending, setVmPending] = useState<Record<string, 'starting' | 'stopping'>>({})
+  const [dockerReady, setDockerReady] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setInterval>>(null)
+
+  const refresh = useCallback(async () => {
+    const v = await window.caldera.colimaList()
+    setVms(v)
+
+    const hasRunning = v.some((vm: any) => String(vm.status).toLowerCase().includes('running'))
+    if (hasRunning) {
+      const [c, i] = await Promise.all([
+        window.caldera.dockerPs(),
+        window.caldera.dockerImages(),
+      ])
+      if (c !== null && i !== null) {
+        setContainers(c)
+        setImages(i)
+        setDockerReady(true)
+      }
+      // null means docker not ready yet — keep previous data, stay fast polling
+    } else {
+      setContainers([])
+      setImages([])
+      setDockerReady(false)
+    }
+
+    // Clear pending state for VMs that have finished transitioning
+    setVmPending((prev) => {
+      const next = { ...prev }
+      for (const vm of v) {
+        const name = vm.name || vm.profile || 'default'
+        const running = String(vm.status).toLowerCase().includes('running')
+        if (next[name] === 'starting' && running) delete next[name]
+        if (next[name] === 'stopping' && !running) delete next[name]
+      }
+      for (const name of Object.keys(next)) {
+        if (next[name] === 'stopping' && !v.some((vm: any) => (vm.name || vm.profile || 'default') === name)) {
+          delete next[name]
+        }
+      }
+      return next
+    })
+  }, [])
+
+  // Fast poll while VMs are transitioning OR docker isn't ready yet after a VM start
+  const hasVmRunning = vms.some((vm: any) => String(vm.status).toLowerCase().includes('running'))
+  const hasPending = Object.keys(vmPending).length > 0
+  const dockerLoading = hasVmRunning && !dockerReady
+  const needsFastPoll = hasPending || dockerLoading
+
+  useEffect(() => {
+    refresh()
+    const interval = needsFastPoll ? FAST_POLL_INTERVAL : POLL_INTERVAL
+    timerRef.current = setInterval(refresh, interval)
+    return () => { if (timerRef.current) clearInterval(timerRef.current) }
+  }, [refresh, needsFastPoll])
+
+  const vmColumns: ColumnType<any>[] = [
+    { key: 'name', title: 'Name', dataIndex: 'name' },
+    {
+      key: 'status', title: 'Status', dataIndex: 'status',
+      render: (value) => <StatusTag status={String(value)} />,
+    },
+    { key: 'arch', title: 'Arch', dataIndex: 'arch' },
+    { key: 'cpus', title: 'CPUs', dataIndex: 'cpus' },
+    { key: 'memory', title: 'Memory', dataIndex: 'memory' },
+    { key: 'disk', title: 'Disk', dataIndex: 'disk' },
+    { key: 'runtime', title: 'Runtime', dataIndex: 'runtime' },
+    {
+      key: 'actions', title: '', render: (_value, record) => {
+        const name = record.name || record.profile || 'default'
+        const running = String(record.status).toLowerCase().includes('running')
+        const pending = vmPending[name]
+        return (
+          <Space size="xs">
+            {running ? (
+              <Button size="xs" color="warning" loading={pending === 'stopping'} onClick={() => {
+                setVmPending((p) => ({ ...p, [name]: 'stopping' }))
+                window.caldera.colimaStop(name)
+              }}>{pending === 'stopping' ? 'Stopping…' : 'Stop'}</Button>
+            ) : (
+              <Button size="xs" color="success" loading={pending === 'starting'} onClick={() => {
+                setVmPending((p) => ({ ...p, [name]: 'starting' }))
+                setDockerReady(false)
+                window.caldera.colimaStart(name)
+              }}>{pending === 'starting' ? 'Starting…' : 'Start'}</Button>
+            )}
+          </Space>
+        )
+      },
+    },
+  ]
+
+  const containerColumns: ColumnType<any>[] = [
+    { key: 'Names', title: 'Name', dataIndex: 'Names' },
+    { key: 'Image', title: 'Image', dataIndex: 'Image' },
+    {
+      key: 'Status', title: 'Status', dataIndex: 'Status',
+      render: (value) => <StatusTag status={String(value)} />,
+    },
+    { key: 'Ports', title: 'Ports', dataIndex: 'Ports' },
+    {
+      key: 'actions', title: '', render: (_value, record) => {
+        const running = String(record.State).toLowerCase() === 'running'
+        return (
+          <Space size="xs">
+            {running ? (
+              <Button size="xs" color="warning" onClick={() => { window.caldera.dockerStop(record.ID).then(refresh) }}>Stop</Button>
+            ) : (
+              <>
+                <Button size="xs" color="success" onClick={() => { window.caldera.dockerStart(record.ID).then(refresh) }}>Start</Button>
+                <Button size="xs" color="error" onClick={() => {
+                  Modal.confirm({
+                    title: 'Remove Container',
+                    content: `Remove container "${record.Names}"? This cannot be undone.`,
+                    okText: 'Remove',
+                    onOk: () => { window.caldera.dockerRm(record.ID).then(refresh) },
+                  })
+                }}>Remove</Button>
+              </>
+            )}
+          </Space>
+        )
+      },
+    },
+  ]
+
+  const imageColumns: ColumnType<any>[] = [
+    { key: 'Repository', title: 'Repository', dataIndex: 'Repository' },
+    { key: 'Tag', title: 'Tag', dataIndex: 'Tag' },
+    { key: 'Size', title: 'Size', dataIndex: 'Size' },
+    { key: 'CreatedSince', title: 'Created', dataIndex: 'CreatedSince' },
+    {
+      key: 'actions', title: '', render: (_value, record) => (
+        <Button size="xs" color="error" onClick={() => {
+          Modal.confirm({
+            title: 'Remove Image',
+            content: `Remove image "${record.Repository}:${record.Tag}"? This cannot be undone.`,
+            okText: 'Remove',
+            onOk: () => { window.caldera.dockerRmi(record.ID).then(refresh) },
+          })
+        }}>Remove</Button>
+      ),
+    },
+  ]
+
+  return (
+    <Flex direction="column" className="h-screen p-4 gap-4 overflow-auto">
+      <Flex direction="column" className="gap-2">
+        <Title level={5}>Colima VMs</Title>
+        <Table
+          columns={vmColumns}
+          dataSource={vms}
+          rowKey={(r) => r.name || r.profile || 'default'}
+          striped
+          pagination={false}
+          size="sm"
+        />
+      </Flex>
+
+      <Flex direction="column" className="gap-2">
+        <Title level={5}>Containers</Title>
+        <Table
+          columns={containerColumns}
+          dataSource={containers}
+          rowKey={(r) => r.ID || r.Names}
+          striped
+          pagination={false}
+          size="sm"
+          loading={dockerLoading}
+        />
+      </Flex>
+
+      <Flex direction="column" className="gap-2">
+        <Title level={5}>Images</Title>
+        <Table
+          columns={imageColumns}
+          dataSource={images}
+          rowKey={(r) => r.ID || `${r.Repository}:${r.Tag}`}
+          striped
+          pagination={false}
+          size="sm"
+          loading={dockerLoading}
+        />
+      </Flex>
+    </Flex>
+  )
+}
