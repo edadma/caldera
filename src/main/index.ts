@@ -1,9 +1,11 @@
 import { app, BrowserWindow, ipcMain, Menu } from 'electron'
 import path from 'path'
-import { execFile } from 'child_process'
+import { execFile, spawn, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
 
 const exec = promisify(execFile)
+
+let pullProcess: ChildProcess | null = null
 
 // Electron GUI apps on macOS don't inherit the shell PATH
 const PATH = ['/opt/homebrew/bin', '/usr/local/bin', process.env.PATH].join(':')
@@ -128,12 +130,48 @@ ipcMain.handle('docker-images', async () => {
   }
 })
 
+ipcMain.handle('docker-stats', async () => {
+  try {
+    const out = await run('docker', ['stats', '--no-stream', '--format', '{{json .}}'])
+    return Object.fromEntries(
+      parseJsonLines(out).map((s) => [s.ID, { cpu: s.CPUPerc, mem: s.MemUsage }])
+    )
+  } catch {
+    return null
+  }
+})
+
 ipcMain.handle('docker-inspect', async (_event, id: string) => {
   try {
     const out = await run('docker', ['inspect', id])
     return JSON.parse(out)[0]
   } catch {
     return null
+  }
+})
+
+ipcMain.handle('docker-pull', async (_event, image: string) => {
+  return new Promise<string>((resolve, reject) => {
+    pullProcess = spawn('docker', ['pull', image], { env })
+    let output = ''
+    pullProcess.stdout?.on('data', (data) => { output += data })
+    pullProcess.stderr?.on('data', (data) => { output += data })
+    pullProcess.on('close', (code) => {
+      pullProcess = null
+      if (code === 0) resolve(output)
+      else reject(new Error(output || `Pull failed with code ${code}`))
+    })
+    pullProcess.on('error', (err) => {
+      pullProcess = null
+      reject(err)
+    })
+  })
+})
+
+ipcMain.handle('docker-pull-cancel', () => {
+  if (pullProcess) {
+    pullProcess.kill()
+    pullProcess = null
   }
 })
 

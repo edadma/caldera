@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { Flex, Typography, Button, Table, Tag, Space, Modal } from 'asterui'
+import { Flex, Typography, Button, Table, Tag, Space, Modal, ThemeController, Input, Progress } from 'asterui'
 import type { ColumnType, ExpandableConfig } from 'asterui'
 
 const { Title } = Typography
@@ -13,7 +13,10 @@ declare global {
       colimaDelete: (profile: string) => Promise<string>
       colimaStatus: (profile?: string) => Promise<any>
       dockerPs: () => Promise<any[] | null>
+      dockerStats: () => Promise<Record<string, { cpu: string; mem: string }> | null>
       dockerInspect: (id: string) => Promise<any>
+      dockerPull: (image: string) => Promise<string>
+      dockerPullCancel: () => Promise<void>
       dockerImages: () => Promise<any[] | null>
       dockerStart: (id: string) => Promise<string>
       dockerStop: (id: string) => Promise<string>
@@ -30,10 +33,25 @@ const FAST_POLL_INTERVAL = 250
 
 function ContainerDetail({ id }: { id: string }) {
   const [detail, setDetail] = useState<any>(null)
+  const [logs, setLogs] = useState<string>('')
+  const logsEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     window.caldera.dockerInspect(id).then(setDetail)
   }, [id])
+
+  useEffect(() => {
+    const fetchLogs = () => {
+      window.caldera.dockerLogs(id, 200).then(setLogs)
+    }
+    fetchLogs()
+    const timer = setInterval(fetchLogs, 2000)
+    return () => clearInterval(timer)
+  }, [id])
+
+  useEffect(() => {
+    logsEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [logs])
 
   if (!detail) return <Typography.Text type="secondary">Loading…</Typography.Text>
 
@@ -74,6 +92,13 @@ function ContainerDetail({ id }: { id: string }) {
           ))}
         </Flex>
       )}
+      <Flex direction="column" gap="xs">
+        <Typography.Text strong>Logs</Typography.Text>
+        <pre className="font-mono text-xs opacity-70 bg-base-200 rounded p-2 max-h-48 overflow-auto whitespace-pre-wrap">
+          {logs || 'No logs'}
+          <div ref={logsEndRef} />
+        </pre>
+      </Flex>
     </Flex>
   )
 }
@@ -94,8 +119,13 @@ export default function App() {
   const [images, setImages] = useState<any[]>([])
   const [vmPending, setVmPending] = useState<Record<string, 'starting' | 'stopping'>>({})
   const [containerPending, setContainerPending] = useState<Record<string, 'starting' | 'stopping'>>({})
+  const [stats, setStats] = useState<Record<string, { cpu: string; mem: string }>>({})
+  const [pullImage, setPullImage] = useState('')
+  const [pulling, setPulling] = useState(false)
+  const pullCancelledRef = useRef(false)
   const [dockerReady, setDockerReady] = useState(false)
   const timerRef = useRef<ReturnType<typeof setInterval>>(null)
+  const statsTimerRef = useRef<ReturnType<typeof setInterval>>(null)
 
   const refresh = useCallback(async () => {
     const v = await window.caldera.colimaList()
@@ -162,6 +192,33 @@ export default function App() {
     return () => { if (timerRef.current) clearInterval(timerRef.current) }
   }, [refresh, interval])
 
+  // Stats polling — separate and slower since docker stats takes ~1s to sample
+  const refreshStats = useCallback(async () => {
+    if (!dockerReady) return
+    const s = await window.caldera.dockerStats()
+    if (s) setStats(s)
+  }, [dockerReady])
+
+  useEffect(() => {
+    refreshStats()
+    statsTimerRef.current = setInterval(refreshStats, 3000)
+    return () => { if (statsTimerRef.current) clearInterval(statsTimerRef.current) }
+  }, [refreshStats])
+
+  const doPull = () => {
+    if (!pullImage.trim() || pulling) return
+    setPulling(true)
+    pullCancelledRef.current = false
+    window.caldera.dockerPull(pullImage.trim())
+      .then(() => { setPullImage(''); refresh() })
+      .catch(() => {
+        if (!pullCancelledRef.current) {
+          Modal.error({ title: 'Pull Failed', content: `Failed to pull "${pullImage}"` })
+        }
+      })
+      .finally(() => setPulling(false))
+  }
+
   const vmColumns: ColumnType<any>[] = [
     { key: 'name', title: 'Name', dataIndex: 'name' },
     {
@@ -207,6 +264,18 @@ export default function App() {
     },
     { key: 'Ports', title: 'Ports', dataIndex: 'Ports' },
     {
+      key: 'cpu', title: 'CPU', render: (_value, record) => {
+        const s = stats[record.ID]
+        return s ? s.cpu : '—'
+      },
+    },
+    {
+      key: 'mem', title: 'Memory', render: (_value, record) => {
+        const s = stats[record.ID]
+        return s ? s.mem : '—'
+      },
+    },
+    {
       key: 'actions', title: '', render: (_value, record) => {
         const running = String(record.State).toLowerCase() === 'running'
         const pending = containerPending[record.ID]
@@ -243,6 +312,7 @@ export default function App() {
     { key: 'Repository', title: 'Repository', dataIndex: 'Repository' },
     { key: 'Tag', title: 'Tag', dataIndex: 'Tag' },
     { key: 'Size', title: 'Size', dataIndex: 'Size' },
+    { key: 'Containers', title: 'Containers', dataIndex: 'Containers' },
     { key: 'CreatedSince', title: 'Created', dataIndex: 'CreatedSince' },
     {
       key: 'actions', title: '', render: (_value, record) => (
@@ -260,6 +330,10 @@ export default function App() {
 
   return (
     <Flex direction="column" className="h-screen p-4 gap-4 overflow-auto">
+      <Flex justify="end">
+        <ThemeController.Swap className="scale-75" />
+      </Flex>
+
       <Flex direction="column" className="gap-2">
         <Title level={5}>Colima VMs</Title>
         <Table
@@ -290,7 +364,33 @@ export default function App() {
       </Flex>
 
       <Flex direction="column" className="gap-2">
-        <Title level={5}>Images</Title>
+        <Flex justify="between" align="center">
+          <Title level={5}>Images</Title>
+          <Space size="xs" align="center">
+            <Input
+              size="sm"
+              placeholder="e.g. postgres:16-alpine"
+              value={pullImage}
+              onChange={(e) => setPullImage(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && pullImage.trim() && !pulling) doPull()
+              }}
+            />
+            <Button
+              size="sm"
+              color="primary"
+              loading={pulling}
+              disabled={!pullImage.trim()}
+              onClick={doPull}
+            >{pulling ? 'Pulling…' : 'Pull'}</Button>
+            {pulling && <Button size="sm" color="error" onClick={() => {
+              pullCancelledRef.current = true
+              window.caldera.dockerPullCancel()
+              setPulling(false)
+            }}>Cancel</Button>}
+          </Space>
+        </Flex>
+        {pulling && <Flex justify="end"><Progress type="primary" className="w-64" /></Flex>}
         <Table
           columns={imageColumns}
           dataSource={images}
