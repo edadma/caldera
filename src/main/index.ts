@@ -128,6 +128,15 @@ ipcMain.handle('docker-images', async () => {
   }
 })
 
+ipcMain.handle('docker-inspect', async (_event, id: string) => {
+  try {
+    const out = await run('docker', ['inspect', id])
+    return JSON.parse(out)[0]
+  } catch {
+    return null
+  }
+})
+
 ipcMain.handle('docker-start', async (_event, id: string) => {
   return run('docker', ['start', id])
 })

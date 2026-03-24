@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { Flex, Typography, Button, Table, Tag, Space, Modal } from 'asterui'
-import type { ColumnType } from 'asterui'
+import type { ColumnType, ExpandableConfig } from 'asterui'
 
 const { Title } = Typography
 
@@ -13,6 +13,7 @@ declare global {
       colimaDelete: (profile: string) => Promise<string>
       colimaStatus: (profile?: string) => Promise<any>
       dockerPs: () => Promise<any[] | null>
+      dockerInspect: (id: string) => Promise<any>
       dockerImages: () => Promise<any[] | null>
       dockerStart: (id: string) => Promise<string>
       dockerStop: (id: string) => Promise<string>
@@ -26,6 +27,56 @@ declare global {
 const SLOW_POLL_INTERVAL = 5000
 const POLL_INTERVAL = 1000
 const FAST_POLL_INTERVAL = 250
+
+function ContainerDetail({ id }: { id: string }) {
+  const [detail, setDetail] = useState<any>(null)
+
+  useEffect(() => {
+    window.caldera.dockerInspect(id).then(setDetail)
+  }, [id])
+
+  if (!detail) return <Typography.Text type="secondary">Loading…</Typography.Text>
+
+  const mounts: any[] = detail.Mounts || []
+  const env: string[] = detail.Config?.Env || []
+  const ports = detail.NetworkSettings?.Ports || {}
+  const portEntries = Object.entries(ports).flatMap(([container, bindings]: [string, any]) =>
+    (bindings || []).map((b: any) => ({ host: `${b.HostIp || '0.0.0.0'}:${b.HostPort}`, container }))
+  )
+
+  return (
+    <Flex direction="column" gap="sm" className="p-2">
+      {mounts.length > 0 && (
+        <Flex direction="column" gap="xs">
+          <Typography.Text strong>Volumes</Typography.Text>
+          {mounts.map((m: any, i: number) => (
+            <Typography.Text key={i} type="secondary" className="font-mono text-xs">
+              {m.Source} → {m.Destination} ({m.Type}{m.RW ? '' : ', read-only'})
+            </Typography.Text>
+          ))}
+        </Flex>
+      )}
+      {portEntries.length > 0 && (
+        <Flex direction="column" gap="xs">
+          <Typography.Text strong>Ports</Typography.Text>
+          {portEntries.map((p, i) => (
+            <Typography.Text key={i} type="secondary" className="font-mono text-xs">
+              {p.host} → {p.container}
+            </Typography.Text>
+          ))}
+        </Flex>
+      )}
+      {env.length > 0 && (
+        <Flex direction="column" gap="xs">
+          <Typography.Text strong>Environment</Typography.Text>
+          {env.map((e: string, i: number) => (
+            <Typography.Text key={i} type="secondary" className="font-mono text-xs">{e}</Typography.Text>
+          ))}
+        </Flex>
+      )}
+    </Flex>
+  )
+}
 
 function StatusTag({ status }: { status: string }) {
   const s = status.toLowerCase()
@@ -231,6 +282,10 @@ export default function App() {
           pagination={false}
           size="sm"
           loading={dockerLoading}
+          expandable={{
+            expandedRowRender: (record) => <ContainerDetail id={record.ID} />,
+            expandRowByClick: true,
+          }}
         />
       </Flex>
 

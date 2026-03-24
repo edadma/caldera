@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('caldera', {
 
   // Docker containers
   dockerPs: () => ipcRenderer.invoke('docker-ps'),
+  dockerInspect: (id: string) => ipcRenderer.invoke('docker-inspect', id),
   dockerImages: () => ipcRenderer.invoke('docker-images'),
   dockerStart: (id: string) => ipcRenderer.invoke('docker-start', id),
   dockerStop: (id: string) => ipcRenderer.invoke('docker-stop', id),
