@@ -23,7 +23,8 @@ declare global {
   }
 }
 
-const POLL_INTERVAL = 5000
+const SLOW_POLL_INTERVAL = 5000
+const POLL_INTERVAL = 1000
 const FAST_POLL_INTERVAL = 250
 
 function StatusTag({ status }: { status: string }) {
@@ -41,6 +42,7 @@ export default function App() {
   const [containers, setContainers] = useState<any[]>([])
   const [images, setImages] = useState<any[]>([])
   const [vmPending, setVmPending] = useState<Record<string, 'starting' | 'stopping'>>({})
+  const [containerPending, setContainerPending] = useState<Record<string, 'starting' | 'stopping'>>({})
   const [dockerReady, setDockerReady] = useState(false)
   const timerRef = useRef<ReturnType<typeof setInterval>>(null)
 
@@ -58,6 +60,16 @@ export default function App() {
         setContainers(c)
         setImages(i)
         setDockerReady(true)
+        // Clear container pending states when state has changed
+        setContainerPending((prev) => {
+          const next = { ...prev }
+          for (const ct of c) {
+            const running = String(ct.State).toLowerCase() === 'running'
+            if (next[ct.ID] === 'starting' && running) delete next[ct.ID]
+            if (next[ct.ID] === 'stopping' && !running) delete next[ct.ID]
+          }
+          return next
+        })
       }
       // null means docker not ready yet — keep previous data, stay fast polling
     } else {
@@ -87,15 +99,17 @@ export default function App() {
   // Fast poll while VMs are transitioning OR docker isn't ready yet after a VM start
   const hasVmRunning = vms.some((vm: any) => String(vm.status).toLowerCase().includes('running'))
   const hasPending = Object.keys(vmPending).length > 0
+  const hasContainerPending = Object.keys(containerPending).length > 0
   const dockerLoading = hasVmRunning && !dockerReady
-  const needsFastPoll = hasPending || dockerLoading
+  const needsFastPoll = hasPending || hasContainerPending || dockerLoading
+  const hasSeconds = containers.some((c: any) => String(c.Status).toLowerCase().includes('second'))
+  const interval = needsFastPoll ? FAST_POLL_INTERVAL : hasSeconds ? POLL_INTERVAL : SLOW_POLL_INTERVAL
 
   useEffect(() => {
     refresh()
-    const interval = needsFastPoll ? FAST_POLL_INTERVAL : POLL_INTERVAL
     timerRef.current = setInterval(refresh, interval)
     return () => { if (timerRef.current) clearInterval(timerRef.current) }
-  }, [refresh, needsFastPoll])
+  }, [refresh, interval])
 
   const vmColumns: ColumnType<any>[] = [
     { key: 'name', title: 'Name', dataIndex: 'name' },
@@ -144,13 +158,20 @@ export default function App() {
     {
       key: 'actions', title: '', render: (_value, record) => {
         const running = String(record.State).toLowerCase() === 'running'
+        const pending = containerPending[record.ID]
         return (
           <Space size="xs">
             {running ? (
-              <Button size="xs" color="warning" onClick={() => { window.caldera.dockerStop(record.ID).then(refresh) }}>Stop</Button>
+              <Button size="xs" color="warning" loading={pending === 'stopping'} onClick={() => {
+                setContainerPending((p) => ({ ...p, [record.ID]: 'stopping' }))
+                window.caldera.dockerStop(record.ID)
+              }}>{pending === 'stopping' ? 'Stopping…' : 'Stop'}</Button>
             ) : (
               <>
-                <Button size="xs" color="success" onClick={() => { window.caldera.dockerStart(record.ID).then(refresh) }}>Start</Button>
+                <Button size="xs" color="success" loading={pending === 'starting'} onClick={() => {
+                  setContainerPending((p) => ({ ...p, [record.ID]: 'starting' }))
+                  window.caldera.dockerStart(record.ID)
+                }}>{pending === 'starting' ? 'Starting…' : 'Start'}</Button>
                 <Button size="xs" color="error" onClick={() => {
                   Modal.confirm({
                     title: 'Remove Container',
