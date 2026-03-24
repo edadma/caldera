@@ -8,10 +8,25 @@
     "build": "tsc && vite build && tsc -p tsconfig.main.json",
     "preview": "vite preview",
     "electron": "npm run build && electron .",
-    "dev:electron": "tsc -p tsconfig.main.json && concurrently \"vite\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\""
+    "dev:electron": "tsc -p tsconfig.main.json && concurrently \"vite\" \"wait-on http://localhost:5173 && NODE_ENV=development electron .\"",
+    "dist": "npm run build && electron-builder --mac"
   },
   "author": "",
   "license": "MIT",
+  "build": {
+    "appId": "com.caldera.app",
+    "productName": "Caldera",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*"
+    ],
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools"
+    }
+  },
   "dependencies": {
     "@aster-ui/icons": "^0.2.0",
     "asterui": "^0.12.90",
@@ -26,6 +41,7 @@
     "concurrently": "^9.2.1",
     "daisyui": "^5.5.19",
     "electron": "^41.0.3",
+    "electron-builder": "^26.8.1",
     "tailwindcss": "^4.2.1",
     "typescript": "^5.9.3",
     "vite": "^6.4.1",
