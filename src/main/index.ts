@@ -86,24 +86,26 @@ ipcMain.handle('colima-list', async () => {
 
 ipcMain.handle('colima-start', async (_event, profile?: string) => {
   const args = ['start']
-  if (profile) args.push('--profile', profile)
+  if (profile && profile !== 'default') args.push('--profile', profile)
   return run('colima', args)
 })
 
 ipcMain.handle('colima-stop', async (_event, profile?: string) => {
   const args = ['stop']
-  if (profile) args.push('--profile', profile)
+  if (profile && profile !== 'default') args.push('--profile', profile)
   return run('colima', args)
 })
 
 ipcMain.handle('colima-delete', async (_event, profile: string) => {
-  return run('colima', ['delete', profile, '--force'])
+  const args = ['delete', '--force']
+  if (profile && profile !== 'default') args.push('--profile', profile)
+  return run('colima', args)
 })
 
 ipcMain.handle('colima-status', async (_event, profile?: string) => {
   try {
     const args = ['status', '--json']
-    if (profile) args.push('--profile', profile)
+    if (profile && profile !== 'default') args.push('--profile', profile)
     const out = await run('colima', args)
     return JSON.parse(out)
   } catch {

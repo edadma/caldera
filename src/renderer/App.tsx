@@ -27,6 +27,11 @@ declare global {
   }
 }
 
+function showError(title: string, err?: unknown) {
+  const content = err instanceof Error ? err.message : String(err || '')
+  Modal.error({ title, content })
+}
+
 const SLOW_POLL_INTERVAL = 5000
 const POLL_INTERVAL = 1000
 const FAST_POLL_INTERVAL = 250
@@ -37,12 +42,12 @@ function ContainerDetail({ id }: { id: string }) {
   const logsEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    window.caldera.dockerInspect(id).then(setDetail)
+    window.caldera.dockerInspect(id).then(setDetail).catch((e) => showError('Failed to inspect container', e))
   }, [id])
 
   useEffect(() => {
     const fetchLogs = () => {
-      window.caldera.dockerLogs(id, 200).then(setLogs)
+      window.caldera.dockerLogs(id, 200).then(setLogs).catch(() => {})
     }
     fetchLogs()
     const timer = setInterval(fetchLogs, 2000)
@@ -110,7 +115,7 @@ function StatusTag({ status }: { status: string }) {
     : s.includes('exited') || s.includes('stopped')
       ? 'error'
       : 'warning'
-  return <Tag color={color} size="sm">{status}</Tag>
+  return <Tag color={color} size="sm" className="whitespace-nowrap">{status}</Tag>
 }
 
 export default function App() {
@@ -211,9 +216,9 @@ export default function App() {
     pullCancelledRef.current = false
     window.caldera.dockerPull(pullImage.trim())
       .then(() => { setPullImage(''); refresh() })
-      .catch(() => {
+      .catch((e) => {
         if (!pullCancelledRef.current) {
-          Modal.error({ title: 'Pull Failed', content: `Failed to pull "${pullImage}"` })
+          showError(`Failed to pull "${pullImage}"`, e)
         }
       })
       .finally(() => setPulling(false))
@@ -240,14 +245,32 @@ export default function App() {
             {running ? (
               <Button size="xs" color="warning" loading={pending === 'stopping'} onClick={() => {
                 setVmPending((p) => ({ ...p, [name]: 'stopping' }))
-                window.caldera.colimaStop(name)
+                window.caldera.colimaStop(name).catch((e) => {
+                  showError(`Failed to stop VM "${name}"`, e)
+                  setVmPending((p) => { const next = { ...p }; delete next[name]; return next })
+                })
               }}>{pending === 'stopping' ? 'Stopping…' : 'Stop'}</Button>
             ) : (
-              <Button size="xs" color="success" loading={pending === 'starting'} onClick={() => {
-                setVmPending((p) => ({ ...p, [name]: 'starting' }))
-                setDockerReady(false)
-                window.caldera.colimaStart(name)
-              }}>{pending === 'starting' ? 'Starting…' : 'Start'}</Button>
+              <>
+                <Button size="xs" color="success" loading={pending === 'starting'} onClick={() => {
+                  setVmPending((p) => ({ ...p, [name]: 'starting' }))
+                  setDockerReady(false)
+                  window.caldera.colimaStart(name).catch((e) => {
+                    showError(`Failed to start VM "${name}"`, e)
+                    setVmPending((p) => { const next = { ...p }; delete next[name]; return next })
+                  })
+                }}>{pending === 'starting' ? 'Starting…' : 'Start'}</Button>
+                <Button size="xs" color="error" onClick={() => {
+                  Modal.confirm({
+                    title: 'Delete VM',
+                    content: `Delete VM "${name}"? This will destroy all data in the VM including containers and images. This cannot be undone.`,
+                    okText: 'Delete',
+                    onOk: () => {
+                      window.caldera.colimaDelete(name).then(refresh).catch((e) => showError(`Failed to delete VM "${name}"`, e))
+                    },
+                  })
+                }}>Delete</Button>
+              </>
             )}
           </Space>
         )
@@ -259,7 +282,7 @@ export default function App() {
     { key: 'Names', title: 'Name', dataIndex: 'Names' },
     { key: 'Image', title: 'Image', dataIndex: 'Image' },
     {
-      key: 'Status', title: 'Status', dataIndex: 'Status',
+      key: 'Status', title: 'Status', dataIndex: 'Status', width: 210,
       render: (value) => <StatusTag status={String(value)} />,
     },
     { key: 'Ports', title: 'Ports', dataIndex: 'Ports' },
@@ -284,20 +307,26 @@ export default function App() {
             {running ? (
               <Button size="xs" color="warning" loading={pending === 'stopping'} onClick={() => {
                 setContainerPending((p) => ({ ...p, [record.ID]: 'stopping' }))
-                window.caldera.dockerStop(record.ID)
+                window.caldera.dockerStop(record.ID).catch((e) => {
+                  showError(`Failed to stop container "${record.Names}"`, e)
+                  setContainerPending((p) => { const next = { ...p }; delete next[record.ID]; return next })
+                })
               }}>{pending === 'stopping' ? 'Stopping…' : 'Stop'}</Button>
             ) : (
               <>
                 <Button size="xs" color="success" loading={pending === 'starting'} onClick={() => {
                   setContainerPending((p) => ({ ...p, [record.ID]: 'starting' }))
-                  window.caldera.dockerStart(record.ID)
+                  window.caldera.dockerStart(record.ID).catch((e) => {
+                    showError(`Failed to start container "${record.Names}"`, e)
+                    setContainerPending((p) => { const next = { ...p }; delete next[record.ID]; return next })
+                  })
                 }}>{pending === 'starting' ? 'Starting…' : 'Start'}</Button>
                 <Button size="xs" color="error" onClick={() => {
                   Modal.confirm({
                     title: 'Remove Container',
                     content: `Remove container "${record.Names}"? This cannot be undone.`,
                     okText: 'Remove',
-                    onOk: () => { window.caldera.dockerRm(record.ID).then(refresh) },
+                    onOk: () => { window.caldera.dockerRm(record.ID).then(refresh).catch((e) => showError(`Failed to remove container "${record.Names}"`, e)) },
                   })
                 }}>Remove</Button>
               </>
@@ -321,7 +350,7 @@ export default function App() {
             title: 'Remove Image',
             content: `Remove image "${record.Repository}:${record.Tag}"? This cannot be undone.`,
             okText: 'Remove',
-            onOk: () => { window.caldera.dockerRmi(record.ID).then(refresh) },
+            onOk: () => { window.caldera.dockerRmi(record.ID).then(refresh).catch((e) => showError(`Failed to remove image "${record.Repository}:${record.Tag}"`, e)) },
           })
         }}>Remove</Button>
       ),
@@ -358,7 +387,6 @@ export default function App() {
           loading={dockerLoading}
           expandable={{
             expandedRowRender: (record) => <ContainerDetail id={record.ID} />,
-            expandRowByClick: true,
           }}
         />
       </Flex>
